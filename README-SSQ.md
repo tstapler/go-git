@@ -17,11 +17,11 @@ This is a public fork of [go-git/go-git](https://github.com/go-git/go-git) used 
     changes the mode, is now detected; upstream v5.19.3 did not), inexact detection needs two
     regular/executable files, and symlinks pair only (exactly) with symlinks. The exact pass is also never
     limited by `RenameLimit`. `v5.19.3-ssq.4`.
-  - loose reference writes follow git's protocol (`<ref>.lock` created exclusively, then renamed over
-    the ref), so a concurrent reader no longer sees an empty file and reports `reference not found`.
-    A writer that finds the lock held waits up to 1 s, then fails with `ErrReferenceLocked`; a lock
-    left by a crash must be removed by hand, as with git. Reference listing skips `*.lock`. Filesystems
-    without read-and-write capability keep the previous behaviour. `v5.19.3-ssq.6`.
+  - loose reference writes no longer truncate the file before writing: they overwrite under the same
+    file lock and truncate afterwards, and readers take the first line only, so a concurrent reader no
+    longer finds an empty file and reports `reference not found`. This does not make go-git use git's
+    `<ref>.lock` protocol. `v5.19.3-ssq.7`. **Do not use `v5.19.3-ssq.6`**: it renamed a lock file over
+    the ref, and a listing running at the same time could then omit refs (seen on btrfs).
 - **Oracle-tested against `git diff -M`** (git 2.31 or newer; the tests skip on older gits, whose rename detection differs, such as the 2.11 CI leg) (`plumbing/object/rename_git_parity_test.go`, `rename_cache_test.go`):
   50 and 1100 identical files above the limit; regular/executable/symlink combinations, exact and inexact;
   a duplicate group mixing regular files and symlinks; one 12-file content rename.

@@ -19,6 +19,7 @@ import (
 	"github.com/go-git/go-git/v5/internal/pathutil"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/hash"
+	"github.com/go-git/go-git/v5/storage"
 	"github.com/go-git/go-git/v5/utils/ioutil"
 
 	"github.com/go-git/go-billy/v5"
@@ -716,8 +717,35 @@ func (d *DotGit) readReferenceFrom(rd io.Reader, name string) (ref *plumbing.Ref
 		return nil, ErrEmptyRefFile
 	}
 
-	line := strings.TrimSpace(string(b))
-	return plumbing.NewReferenceFromStrings(name, line), nil
+	// Only the first line: a shorter value being written may still be followed by the old one's tail.
+	line, _, _ := strings.Cut(string(b), "\n")
+	return plumbing.NewReferenceFromStrings(name, strings.TrimSpace(line)), nil
+}
+
+// checkReference reads the reference from the given file, or the `pack-refs` file if
+// the file was empty. Then it checks that the old reference matches the stored reference and
+// rewinds the file.
+func (d *DotGit) checkReference(f billy.File, old *plumbing.Reference) error {
+	if old == nil {
+		return nil
+	}
+
+	ref, err := d.readReferenceFrom(f, old.Name().String())
+	if errors.Is(err, ErrEmptyRefFile) {
+		// This may happen if the reference is being read from a newly created file.
+		// In that case, try getting the reference from the packed refs file.
+		ref, err = d.packedRef(old.Name())
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if ref.Hash() != old.Hash() {
+		return storage.ErrReferenceHasChanged
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	return err
 }
 
 func (d *DotGit) SetRef(r, old *plumbing.Reference) error {
@@ -1014,11 +1042,6 @@ func (d *DotGit) walkReferencesTree(refs *[]*plumbing.Reference, relPath []strin
 				return err
 			}
 
-			continue
-		}
-
-		// A ref name cannot end in ".lock"; such a file is a writer's lock.
-		if strings.HasSuffix(f.Name(), refLockSuffix) {
 			continue
 		}
 
