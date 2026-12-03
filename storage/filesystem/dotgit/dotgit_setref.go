@@ -1,11 +1,13 @@
 package dotgit
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/utils/ioutil"
+	"github.com/go-git/go-git/v5/storage"
 
 	"github.com/go-git/go-billy/v5"
 )
@@ -18,37 +20,85 @@ func (d *DotGit) setRef(fileName, content string, old *plumbing.Reference) (err 
 	return d.setRefNorwfs(fileName, content, old)
 }
 
+// ErrReferenceLocked is returned when a reference's lock file stays taken for
+// refLockTimeout. As with git, a lock left behind by a crashed writer has to be removed by hand.
+var ErrReferenceLocked = errors.New("reference is locked")
+
+const (
+	refLockSuffix  = ".lock"
+	refLockTimeout = time.Second
+	refLockMaxWait = 20 * time.Millisecond
+)
+
+// setRefRwfs follows git's protocol: write "<ref>.lock", created exclusively, then rename it
+// over the ref, so a concurrent reader sees the old value or the new one, never an empty file.
 func (d *DotGit) setRefRwfs(fileName, content string, old *plumbing.Reference) (err error) {
-	// If we are not checking an old ref, just truncate the file.
-	mode := os.O_RDWR | os.O_CREATE
+	lockName := fileName + refLockSuffix
+	lock, err := d.createRefLock(lockName)
+	if err != nil {
+		return err
+	}
+
+	committed := false
+	defer func() {
+		if !committed {
+			_ = d.fs.Remove(lockName)
+		}
+	}()
+
+	err = d.checkReference(fileName, old)
+	if err == nil {
+		_, err = lock.Write([]byte(content))
+	}
+	if closeErr := lock.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+
+	if err := d.fs.Rename(lockName, fileName); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func (d *DotGit) createRefLock(lockName string) (billy.File, error) {
+	deadline := time.Now().Add(refLockTimeout)
+	for wait := time.Millisecond; ; wait = min(2*wait, refLockMaxWait) {
+		f, err := d.fs.OpenFile(lockName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%w: %s exists", ErrReferenceLocked, lockName)
+		}
+		time.Sleep(wait)
+	}
+}
+
+// checkReference fails unless the stored reference, loose or packed, still matches old.
+// The caller holds the reference's lock.
+func (d *DotGit) checkReference(fileName string, old *plumbing.Reference) error {
 	if old == nil {
-		mode |= os.O_TRUNC
+		return nil
 	}
 
-	f, err := d.fs.OpenFile(fileName, mode, 0666)
+	ref, err := d.readReferenceFile(".", fileName)
+	if os.IsNotExist(err) || errors.Is(err, ErrEmptyRefFile) {
+		ref, err = d.packedRef(old.Name())
+	}
 	if err != nil {
 		return err
 	}
-
-	defer ioutil.CheckClose(f, &err)
-
-	// Lock is unlocked by the deferred Close above. This is because Unlock
-	// does not imply a fsync and thus there would be a race between
-	// Unlock+Close and other concurrent writers. Adding Sync to go-billy
-	// could work, but this is better (and avoids superfluous syncs).
-	err = f.Lock()
-	if err != nil {
-		return err
+	if ref.Hash() != old.Hash() {
+		return storage.ErrReferenceHasChanged
 	}
-
-	// this is a no-op to call even when old is nil.
-	err = d.checkReferenceAndTruncate(f, old)
-	if err != nil {
-		return err
-	}
-
-	_, err = f.Write([]byte(content))
-	return err
+	return nil
 }
 
 // There are some filesystems that don't support opening files in RDWD mode.
