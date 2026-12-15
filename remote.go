@@ -110,6 +110,9 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 		return fmt.Errorf("remote names don't match: %s != %s", o.RemoteName, r.c.Name)
 	}
 
+	var negatives []config.RefSpec
+	o.RefSpecs, negatives = splitNegativeRefSpecs(o.RefSpecs)
+
 	if o.RemoteURL == "" && len(r.c.URLs) > 0 {
 		o.RemoteURL = r.c.URLs[len(r.c.URLs)-1]
 	}
@@ -165,6 +168,7 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 	if err != nil {
 		return err
 	}
+	localRefs = excludeNegativeLocalRefs(localRefs, negatives)
 
 	req, err := r.newReferenceUpdateRequest(o, localRefs, remoteRefs, ar)
 	if err != nil {
@@ -447,6 +451,9 @@ func (r *Remote) fetch(ctx context.Context, o *FetchOptions) (sto storer.Referen
 		return nil, err
 	}
 
+	// Prune must see the unfiltered remote: git keeps a tracking ref whose
+	// remote branch still exists but is excluded.
+	allRemoteRefs := remoteRefs
 	remoteRefs = excludeNegativeRefs(remoteRefs, negatives)
 
 	localRefs, err := r.references()
@@ -480,7 +487,7 @@ func (r *Remote) fetch(ctx context.Context, o *FetchOptions) (sto storer.Referen
 
 	var updatedPrune bool
 	if o.Prune {
-		updatedPrune, err = r.pruneRemotes(o.RefSpecs, localRefs, remoteRefs)
+		updatedPrune, err = r.pruneRemotes(o.RefSpecs, localRefs, allRemoteRefs)
 		if err != nil {
 			return nil, err
 		}
@@ -1573,6 +1580,20 @@ func excludeNegativeRefs(refs memory.ReferenceStorage, negatives []config.RefSpe
 		}
 		if !excluded {
 			_ = kept.SetReference(ref)
+		}
+	}
+	return kept
+}
+
+// excludeNegativeLocalRefs is the push-side counterpart of excludeNegativeRefs.
+func excludeNegativeLocalRefs(refs []*plumbing.Reference, negatives []config.RefSpec) []*plumbing.Reference {
+	if len(negatives) == 0 {
+		return refs
+	}
+	kept := make([]*plumbing.Reference, 0, len(refs))
+	for _, ref := range refs {
+		if !config.MatchAny(negatives, ref.Name()) {
+			kept = append(kept, ref)
 		}
 	}
 	return kept

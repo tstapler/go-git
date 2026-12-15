@@ -2,7 +2,10 @@ package git
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/go-git/go-git/v5/config"
@@ -43,4 +46,125 @@ func TestExcludeNegativeRefs(t *testing.T) {
 	require.Len(t, kept, 1)
 	_, err := kept.Reference("refs/heads/main")
 	require.NoError(t, err)
+}
+
+func gitCLI(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	out, err := c.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func refNames(t *testing.T, r *Repository, prefix string) []string {
+	t.Helper()
+	it, err := r.References()
+	require.NoError(t, err)
+	var out []string
+	require.NoError(t, it.ForEach(func(ref *plumbing.Reference) error {
+		if strings.HasPrefix(ref.Name().String(), prefix) {
+			out = append(out, ref.Name().String())
+		}
+		return nil
+	}))
+	sort.Strings(out)
+	return out
+}
+
+func newNegativeUpstream(t *testing.T) string {
+	t.Helper()
+	up := t.TempDir()
+	gitCLI(t, up, "init", "-q", "-b", "main")
+	gitCLI(t, up, "commit", "-q", "--allow-empty", "-m", "a")
+	for _, b := range []string{"feat", "pull.request.1", "@me"} {
+		gitCLI(t, up, "branch", b)
+	}
+	gitCLI(t, up, "commit", "-q", "--allow-empty", "-m", "b")
+	gitCLI(t, up, "tag", "rc9")
+	gitCLI(t, up, "tag", "v9")
+	return up
+}
+
+func newNegativeRemote(t *testing.T, url string, fetch ...string) (*Repository, *Remote) {
+	t.Helper()
+	r, err := PlainInit(t.TempDir(), false)
+	require.NoError(t, err)
+	specs := make([]config.RefSpec, len(fetch))
+	for i, f := range fetch {
+		specs[i] = config.RefSpec(f)
+	}
+	rem, err := r.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{url}, Fetch: specs})
+	require.NoError(t, err)
+	return r, rem
+}
+
+const posSpec = "+refs/heads/*:refs/remotes/origin/*"
+
+// Real git fetch skips ^refs/heads/pull.request.* and ^refs/heads/@* (verified with git 2.50).
+func TestFetch_NegativeRefSpecsExcludeMatchingBranches(t *testing.T) {
+	up := newNegativeUpstream(t)
+	r, rem := newNegativeRemote(t, up, posSpec, "^refs/heads/pull.request.*", "^refs/heads/@*")
+	require.NoError(t, rem.Fetch(&FetchOptions{}))
+	require.Equal(t, []string{"refs/remotes/origin/feat", "refs/remotes/origin/main"}, refNames(t, r, "refs/remotes"))
+}
+
+// git keeps a tracking ref whose remote branch still exists but is excluded;
+// it prunes only branches that are really gone.
+func TestFetch_PruneKeepsExcludedTrackingRefAndPrunesGoneOne(t *testing.T) {
+	up := newNegativeUpstream(t)
+	// Unforced spec: RefSpec.Reverse keeps the "+" on the dst side, so pruneRemotes
+	// (pre-existing) treats every local ref as gone for "+" specs.
+	r, rem := newNegativeRemote(t, up, "refs/heads/*:refs/remotes/origin/*", "^refs/heads/pull.request.*")
+	h := plumbing.NewHash("0000000000000000000000000000000000000001")
+	require.NoError(t, r.Storer.SetReference(plumbing.NewHashReference("refs/remotes/origin/pull.request.1", h)))
+	require.NoError(t, r.Storer.SetReference(plumbing.NewHashReference("refs/remotes/origin/gone", h)))
+	require.NoError(t, rem.Fetch(&FetchOptions{Prune: true}))
+	names := refNames(t, r, "refs/remotes")
+	require.Contains(t, names, "refs/remotes/origin/pull.request.1")
+	require.NotContains(t, names, "refs/remotes/origin/gone")
+}
+
+func TestFetch_NegativeRefSpecExcludesTagsWithAllTags(t *testing.T) {
+	up := newNegativeUpstream(t)
+	r, rem := newNegativeRemote(t, up, posSpec, "^refs/tags/rc*")
+	require.NoError(t, rem.Fetch(&FetchOptions{Tags: AllTags}))
+	require.Equal(t, []string{"refs/tags/v9"}, refNames(t, r, "refs/tags"))
+}
+
+// Config negatives are not applied to explicit command-line refspecs (same as git).
+func TestFetch_ExplicitRefSpecIgnoresConfigNegatives(t *testing.T) {
+	up := newNegativeUpstream(t)
+	r, rem := newNegativeRemote(t, up, posSpec, "^refs/heads/pull.request.*")
+	require.NoError(t, rem.Fetch(&FetchOptions{RefSpecs: []config.RefSpec{"refs/heads/pull.request.1:refs/remotes/o/pr1"}}))
+	require.Equal(t, []string{"refs/remotes/o/pr1"}, refNames(t, r, "refs/remotes"))
+}
+
+func TestPush_NegativeRefSpecExcludesMatchingBranches(t *testing.T) {
+	src := newNegativeUpstream(t)
+	dst := t.TempDir()
+	gitCLI(t, dst, "init", "-q", "--bare")
+	r, err := PlainOpen(src)
+	require.NoError(t, err)
+	rem, err := r.CreateRemote(&config.RemoteConfig{Name: "dst", URLs: []string{dst}})
+	require.NoError(t, err)
+	require.NoError(t, rem.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{
+		"refs/heads/*:refs/heads/*", "^refs/heads/pull.request.*", "^refs/heads/@*"}}))
+	d, err := PlainOpen(dst)
+	require.NoError(t, err)
+	require.Equal(t, []string{"refs/heads/feat", "refs/heads/main"}, refNames(t, d, "refs/heads"))
+}
+
+func TestPush_OnlyNegativeRefSpecPushesNothing(t *testing.T) {
+	src := newNegativeUpstream(t)
+	dst := t.TempDir()
+	gitCLI(t, dst, "init", "-q", "--bare")
+	r, err := PlainOpen(src)
+	require.NoError(t, err)
+	rem, err := r.CreateRemote(&config.RemoteConfig{Name: "dst", URLs: []string{dst}})
+	require.NoError(t, err)
+	err = rem.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{"^refs/heads/feat"}})
+	require.ErrorIs(t, err, NoErrAlreadyUpToDate)
+	d, err := PlainOpen(dst)
+	require.NoError(t, err)
+	require.Empty(t, refNames(t, d, "refs/"))
 }
