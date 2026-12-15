@@ -353,6 +353,9 @@ func (r *Remote) updateRemoteReferenceStorage(
 ) error {
 
 	for _, spec := range r.c.Fetch {
+		if spec.IsNegative() {
+			continue
+		}
 		for _, c := range req.Commands {
 			if !spec.Match(c.Name) {
 				continue
@@ -411,6 +414,8 @@ func (r *Remote) fetch(ctx context.Context, o *FetchOptions) (sto storer.Referen
 	if len(o.RefSpecs) == 0 {
 		o.RefSpecs = r.c.Fetch
 	}
+	var negatives []config.RefSpec
+	o.RefSpecs, negatives = splitNegativeRefSpecs(o.RefSpecs)
 
 	if o.RemoteURL == "" {
 		o.RemoteURL = r.c.URLs[0]
@@ -441,6 +446,8 @@ func (r *Remote) fetch(ctx context.Context, o *FetchOptions) (sto storer.Referen
 	if err != nil {
 		return nil, err
 	}
+
+	remoteRefs = excludeNegativeRefs(remoteRefs, negatives)
 
 	localRefs, err := r.references()
 	if err != nil {
@@ -1534,4 +1541,39 @@ func (r *Remote) checkRequireRemoteRefs(requires []config.RefSpec, remoteRefs st
 		}
 	}
 	return nil
+}
+
+// splitNegativeRefSpecs separates "^<pattern>" exclusions from the refspecs
+// that select references. It returns a new slice and never mutates specs.
+func splitNegativeRefSpecs(specs []config.RefSpec) (positive, negative []config.RefSpec) {
+	for _, s := range specs {
+		if s.IsNegative() {
+			negative = append(negative, s)
+		} else {
+			positive = append(positive, s)
+		}
+	}
+	return positive, negative
+}
+
+// excludeNegativeRefs drops every reference matched by a negative refspec,
+// as git does when fetching.
+func excludeNegativeRefs(refs memory.ReferenceStorage, negatives []config.RefSpec) memory.ReferenceStorage {
+	if len(negatives) == 0 {
+		return refs
+	}
+	kept := make(memory.ReferenceStorage)
+	for name, ref := range refs {
+		excluded := false
+		for _, n := range negatives {
+			if n.Match(name) {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			_ = kept.SetReference(ref)
+		}
+	}
+	return kept
 }

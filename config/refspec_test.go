@@ -200,3 +200,21 @@ func (s *RefSpecSuite) TestMatchAny(c *C) {
 	c.Assert(MatchAny(specs, plumbing.ReferenceName("refs/heads/bar")), Equals, true)
 	c.Assert(MatchAny(specs, plumbing.ReferenceName("refs/heads/master")), Equals, false)
 }
+
+func (s *RefSpecSuite) TestRefSpecNegative(c *C) {
+	for _, in := range []string{"^refs/heads/pull.request.*", "^refs/heads/@*", "^refs/heads/master"} {
+		spec := RefSpec(in)
+		c.Assert(spec.Validate(), IsNil, Commentf(in))
+		c.Assert(spec.IsNegative(), Equals, true)
+		c.Assert(spec.IsForceUpdate(), Equals, false)
+	}
+	c.Assert(RefSpec("^refs/heads/@*").Src(), Equals, "refs/heads/@*")
+	c.Assert(RefSpec("^refs/heads/@*").Match("refs/heads/@x"), Equals, true)
+	c.Assert(RefSpec("^refs/heads/@*").Match("refs/heads/x"), Equals, false)
+	c.Assert(RefSpec("^refs/heads/master").Match("refs/heads/master"), Equals, true)
+
+	c.Assert(RefSpec("^").Validate(), Equals, ErrRefSpecMalformedSeparator)
+	c.Assert(RefSpec("^refs/a:refs/b").Validate(), Equals, ErrRefSpecMalformedSeparator)
+	c.Assert(RefSpec("^refs/*/*").Validate(), Equals, ErrRefSpecMalformedWildcard)
+	c.Assert(RefSpec("refs/heads/*").Validate(), Equals, ErrRefSpecMalformedSeparator)
+}

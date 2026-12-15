@@ -11,6 +11,7 @@ const (
 	refSpecWildcard  = "*"
 	refSpecForce     = "+"
 	refSpecSeparator = ":"
+	refSpecNegative  = "^"
 )
 
 var (
@@ -31,6 +32,17 @@ type RefSpec string
 // Validate validates the RefSpec
 func (s RefSpec) Validate() error {
 	spec := string(s)
+	if s.IsNegative() {
+		// A negative refspec is "^<pattern>": no destination, at most one wildcard.
+		pat := spec[len(refSpecNegative):]
+		if pat == "" || strings.Contains(pat, refSpecSeparator) {
+			return ErrRefSpecMalformedSeparator
+		}
+		if strings.Count(pat, refSpecWildcard) > 1 {
+			return ErrRefSpecMalformedWildcard
+		}
+		return nil
+	}
 	if strings.Count(spec, refSpecSeparator) != 1 {
 		return ErrRefSpecMalformedSeparator
 	}
@@ -49,9 +61,15 @@ func (s RefSpec) Validate() error {
 	return ErrRefSpecMalformedWildcard
 }
 
+// IsNegative returns true for a negative refspec ("^<pattern>"), which
+// excludes matching references from a fetch instead of selecting them.
+func (s RefSpec) IsNegative() bool {
+	return len(s) > 0 && s[0] == refSpecNegative[0]
+}
+
 // IsForceUpdate returns if update is allowed in non fast-forward merges.
 func (s RefSpec) IsForceUpdate() bool {
-	return s[0] == refSpecForce[0]
+	return len(s) > 0 && s[0] == refSpecForce[0]
 }
 
 // IsDelete returns true if the refspec indicates a delete (empty src).
@@ -67,6 +85,9 @@ func (s RefSpec) IsExactSHA1() bool {
 // Src returns the src side.
 func (s RefSpec) Src() string {
 	spec := string(s)
+	if s.IsNegative() {
+		return spec[len(refSpecNegative):]
+	}
 
 	var start int
 	if s.IsForceUpdate() {

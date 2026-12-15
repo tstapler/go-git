@@ -64,7 +64,7 @@ func (s *RemoteSuite) TestFetchOverriddenEndpoint(c *C) {
 
 func (s *RemoteSuite) TestFetchInvalidFetchOptions(c *C) {
 	r := NewRemote(nil, &config.RemoteConfig{Name: "foo", URLs: []string{"qux://foo"}})
-	invalid := config.RefSpec("^*$ñ")
+	invalid := config.RefSpec("*$ñ")
 	err := r.Fetch(&FetchOptions{RefSpecs: []config.RefSpec{invalid}})
 	c.Assert(err, Equals, config.ErrRefSpecMalformedSeparator)
 }
@@ -1203,7 +1203,7 @@ func (s *RemoteSuite) TestPushInvalidSchemaEndpoint(c *C) {
 
 func (s *RemoteSuite) TestPushInvalidFetchOptions(c *C) {
 	r := NewRemote(nil, &config.RemoteConfig{Name: "foo", URLs: []string{"qux://foo"}})
-	invalid := config.RefSpec("^*$ñ")
+	invalid := config.RefSpec("*$ñ")
 	err := r.Push(&PushOptions{RefSpecs: []config.RefSpec{invalid}})
 	c.Assert(err, Equals, config.ErrRefSpecMalformedSeparator)
 }
@@ -1214,7 +1214,7 @@ func (s *RemoteSuite) TestPushInvalidRefSpec(c *C) {
 		URLs: []string{"some-url"},
 	})
 
-	rs := config.RefSpec("^*$**")
+	rs := config.RefSpec("*$**")
 	err := r.Push(&PushOptions{
 		RefSpecs: []config.RefSpec{rs},
 	})
