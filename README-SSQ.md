@@ -22,6 +22,15 @@ This is a public fork of [go-git/go-git](https://github.com/go-git/go-git) used 
     longer finds an empty file and reports `reference not found`. This does not make go-git use git's
     `<ref>.lock` protocol. `v5.19.3-ssq.7`. **Do not use `v5.19.3-ssq.6`**: it renamed a lock file over
     the ref, and a listing running at the same time could then omit refs (seen on btrfs).
+  - `plumbing/transport/stream`: the smart protocol over any `io.ReadWriteCloser` (a peer tunnel, `net.Pipe`),
+    with no ssh, http or git executable. `stream.NewClient(dial)` is a `transport.Transport` to register with
+    `client.InstallProtocol`; `stream.Serve(ctx, rwc, service, ep, server.NewServer(loader))` is the matching
+    server. Pushing needs a stream with `CloseWrite() error` (fails fast with `stream.ErrNoHalfClose` otherwise);
+    fetching works on any stream. No multi_ack rounds (all haves plus `done` in one round) and no thin packs, as
+    in the file transport; the server side does not produce side-band (the client side demultiplexes it). To make
+    the server side usable the shared pieces changed too: the internal upload-pack server now reads the client's
+    haves and `done`, `server` ignores haves it does not have, and receive-pack of a delete-only request no longer
+    requires a packfile. `v5.19.3-ssq.12`.
 - **Oracle-tested against `git diff -M`** (git 2.31 or newer; the tests skip on older gits, whose rename detection differs, such as the 2.11 CI leg) (`plumbing/object/rename_git_parity_test.go`, `rename_cache_test.go`):
   50 and 1100 identical files above the limit; regular/executable/symlink combinations, exact and inexact;
   a duplicate group mixing regular files and symlinks; one 12-file content rename.

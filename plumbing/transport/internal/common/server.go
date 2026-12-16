@@ -1,10 +1,13 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/utils/ioutil"
@@ -34,6 +37,10 @@ func ServeUploadPack(cmd ServerCommand, s transport.UploadPackSession) (err erro
 		return err
 	}
 
+	if err := decodeHaves(cmd.Stdin, &req.UploadHaves); err != nil {
+		return err
+	}
+
 	var resp *packp.UploadPackResponse
 	resp, err = s.UploadPack(context.TODO(), req)
 	if err != nil {
@@ -41,6 +48,33 @@ func ServeUploadPack(cmd ServerCommand, s transport.UploadPackSession) (err erro
 	}
 
 	return resp.Encode(cmd.Stdout)
+}
+
+// decodeHaves reads the "have" lines that follow the wants, up to the final
+// "done". Flush packets between batches of haves are skipped.
+func decodeHaves(r io.Reader, h *packp.UploadHaves) error {
+	sc := pktline.NewScanner(r)
+	for sc.Scan() {
+		line := sc.Bytes()
+		switch {
+		case len(line) == 0:
+		case bytes.HasPrefix(line, []byte("done")):
+			return nil
+		case bytes.HasPrefix(line, []byte("have ")):
+			hex := string(bytes.TrimSpace(line[len("have "):]))
+			if !plumbing.IsHash(hex) {
+				return fmt.Errorf("malformed have line %q", line)
+			}
+			h.Haves = append(h.Haves, plumbing.NewHash(hex))
+		default:
+			return fmt.Errorf("unexpected line %q while reading haves", line)
+		}
+	}
+
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
 }
 
 func ServeReceivePack(cmd ServerCommand, s transport.ReceivePackSession) error {

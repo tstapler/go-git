@@ -180,12 +180,24 @@ func (s *upSession) UploadPack(ctx context.Context, req *packp.UploadPackRequest
 }
 
 func (s *upSession) objectsToUpload(req *packp.UploadPackRequest) ([]plumbing.Hash, error) {
-	haves, err := revlist.Objects(s.storer, req.Haves, nil)
+	haves, err := revlist.Objects(s.storer, s.knownObjects(req.Haves), nil)
 	if err != nil {
 		return nil, err
 	}
 
 	return revlist.Objects(s.storer, req.Wants, haves)
+}
+
+// knownObjects drops the hashes this repository does not have: a client's haves
+// routinely include commits the server never saw, which git simply ignores.
+func (s *upSession) knownObjects(hashes []plumbing.Hash) []plumbing.Hash {
+	known := make([]plumbing.Hash, 0, len(hashes))
+	for _, h := range hashes {
+		if s.storer.HasEncodedObject(h) == nil {
+			known = append(known, h)
+		}
+	}
+	return known
 }
 
 func (*upSession) setSupportedCapabilities(c *capability.List) error {
@@ -251,7 +263,8 @@ func (s *rpSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateR
 
 	//TODO: Implement 'atomic' update of references.
 
-	if req.Packfile != nil {
+	// A request that only deletes refs carries no packfile (as in git).
+	if req.Packfile != nil && !onlyDeletes(req.Commands) {
 		r := ioutil.NewContextReadCloser(ctx, req.Packfile)
 		if err := s.writePackfile(r); err != nil {
 			s.unpackErr = err
@@ -262,6 +275,15 @@ func (s *rpSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateR
 
 	s.updateReferences(req)
 	return s.reportStatus(), s.firstErr
+}
+
+func onlyDeletes(cmds []*packp.Command) bool {
+	for _, cmd := range cmds {
+		if cmd.Action() != packp.Delete {
+			return false
+		}
+	}
+	return len(cmds) > 0
 }
 
 func (s *rpSession) updateReferences(req *packp.ReferenceUpdateRequest) {
