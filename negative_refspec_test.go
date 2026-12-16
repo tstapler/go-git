@@ -212,3 +212,25 @@ func TestPush_DoesNotMutateCallerRefSpecs(t *testing.T) {
 	require.ErrorIs(t, rem.Push(opts), NoErrAlreadyUpToDate)
 	require.Equal(t, []config.RefSpec{"^refs/heads/feat"}, opts.RefSpecs)
 }
+
+// An excluded ref must not trip the fast-forward check (git never considers it).
+func TestPush_ExcludedDivergedRefDoesNotFail(t *testing.T) {
+	src, dst, rem := pushTarget(t)
+	require.NoError(t, rem.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{"refs/heads/*:refs/heads/*"}}))
+	gitCLI(t, src, "checkout", "-q", "feat")
+	gitCLI(t, src, "commit", "-q", "--allow-empty", "-m", "local-only")
+	gitCLI(t, src, "checkout", "-q", "-b", "other", "main")
+	gitCLI(t, src, "commit", "-q", "--allow-empty", "-m", "remote-only")
+	gitCLI(t, src, "push", "-q", "--force", dst, "other:refs/heads/feat")
+	gitCLI(t, src, "checkout", "-q", "main")
+	gitCLI(t, src, "branch", "-q", "-D", "other")
+	r, err := PlainOpen(src)
+	require.NoError(t, err)
+	rem2, err := r.Remote("dst")
+	require.NoError(t, err)
+	err = rem2.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{
+		"refs/heads/*:refs/heads/*", "^refs/heads/feat"}})
+	if err != nil {
+		require.ErrorIs(t, err, NoErrAlreadyUpToDate)
+	}
+}

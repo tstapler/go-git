@@ -115,6 +115,8 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 	defer func() { o.RefSpecs = callerSpecs }()
 	var negatives []config.RefSpec
 	o.RefSpecs, negatives = splitNegativeRefSpecs(o.RefSpecs)
+	o.negativeRefSpecs = negatives
+	defer func() { o.negativeRefSpecs = nil }()
 
 	if o.RemoteURL == "" && len(r.c.URLs) > 0 {
 		o.RemoteURL = r.c.URLs[len(r.c.URLs)-1]
@@ -343,7 +345,7 @@ func (r *Remote) newReferenceUpdateRequest(
 		_ = req.Capabilities.Set(capability.Atomic)
 	}
 
-	if err := r.addReferencesToUpdate(o.RefSpecs, localRefs, remoteRefs, req, o.Prune, o.ForceWithLease); err != nil {
+	if err := r.addReferencesToUpdate(o.RefSpecs, o.negativeRefSpecs, localRefs, remoteRefs, req, o.Prune, o.ForceWithLease); err != nil {
 
 		return nil, err
 	}
@@ -639,7 +641,7 @@ func (r *Remote) pruneRemotes(specs []config.RefSpec, localRefs []*plumbing.Refe
 }
 
 func (r *Remote) addReferencesToUpdate(
-	refspecs []config.RefSpec,
+	refspecs, negatives []config.RefSpec,
 	localRefs []*plumbing.Reference,
 	remoteRefs storer.ReferenceStorer,
 	req *packp.ReferenceUpdateRequest,
@@ -658,7 +660,7 @@ func (r *Remote) addReferencesToUpdate(
 				return err
 			}
 		} else {
-			err := r.addOrUpdateReferences(rs, localRefs, refsDict, remoteRefs, req, forceWithLease)
+			err := r.addOrUpdateReferences(rs, negatives, localRefs, refsDict, remoteRefs, req, forceWithLease)
 			if err != nil {
 				return err
 			}
@@ -675,7 +677,7 @@ func (r *Remote) addReferencesToUpdate(
 }
 
 func (r *Remote) addOrUpdateReferences(
-	rs config.RefSpec,
+	rs config.RefSpec, negatives []config.RefSpec,
 	localRefs []*plumbing.Reference,
 	refsDict map[string]*plumbing.Reference,
 	remoteRefs storer.ReferenceStorer,
@@ -689,16 +691,16 @@ func (r *Remote) addOrUpdateReferences(
 		if !ok {
 			commit, err := object.GetCommit(r.s, plumbing.NewHash(rs.Src()))
 			if err == nil {
-				return r.addCommit(rs, remoteRefs, commit.Hash, req)
+				return r.addCommit(rs, negatives, remoteRefs, commit.Hash, req)
 			}
 			return nil
 		}
 
-		return r.addReferenceIfRefSpecMatches(rs, remoteRefs, ref, req, forceWithLease)
+		return r.addReferenceIfRefSpecMatches(rs, negatives, remoteRefs, ref, req, forceWithLease)
 	}
 
 	for _, ref := range localRefs {
-		err := r.addReferenceIfRefSpecMatches(rs, remoteRefs, ref, req, forceWithLease)
+		err := r.addReferenceIfRefSpecMatches(rs, negatives, remoteRefs, ref, req, forceWithLease)
 		if err != nil {
 			return err
 		}
@@ -745,7 +747,7 @@ func (r *Remote) deleteReferences(rs config.RefSpec,
 	})
 }
 
-func (r *Remote) addCommit(rs config.RefSpec,
+func (r *Remote) addCommit(rs config.RefSpec, negatives []config.RefSpec,
 	remoteRefs storer.ReferenceStorer, localCommit plumbing.Hash,
 	req *packp.ReferenceUpdateRequest) error {
 
@@ -757,6 +759,9 @@ func (r *Remote) addCommit(rs config.RefSpec,
 		Name: rs.Dst(""),
 		Old:  plumbing.ZeroHash,
 		New:  localCommit,
+	}
+	if config.MatchAny(negatives, cmd.Name) {
+		return nil
 	}
 	remoteRef, err := remoteRefs.Reference(cmd.Name)
 	if err == nil {
@@ -782,7 +787,7 @@ func (r *Remote) addCommit(rs config.RefSpec,
 	return nil
 }
 
-func (r *Remote) addReferenceIfRefSpecMatches(rs config.RefSpec,
+func (r *Remote) addReferenceIfRefSpecMatches(rs config.RefSpec, negatives []config.RefSpec,
 	remoteRefs storer.ReferenceStorer, localRef *plumbing.Reference,
 	req *packp.ReferenceUpdateRequest, forceWithLease *ForceWithLease) error {
 
@@ -798,6 +803,9 @@ func (r *Remote) addReferenceIfRefSpecMatches(rs config.RefSpec,
 		Name: rs.Dst(localRef.Name()),
 		Old:  plumbing.ZeroHash,
 		New:  localRef.Hash(),
+	}
+	if config.MatchAny(negatives, cmd.Name) {
+		return nil // excluded destination: skip before the fast-forward and lease checks
 	}
 
 	remoteRef, err := remoteRefs.Reference(cmd.Name)

@@ -308,6 +308,9 @@ type PushOptions struct {
 	FollowTags bool
 	// ForceWithLease allows a force push as long as the remote ref adheres to a "lease"
 	ForceWithLease *ForceWithLease
+
+	// negativeRefSpecs holds the "^" specs split out of RefSpecs for the duration of a Push.
+	negativeRefSpecs []config.RefSpec
 	// PushOptions sets options to be transferred to the server during push.
 	Options map[string]string
 	// Atomic sets option to be an atomic push
