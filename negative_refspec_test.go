@@ -168,3 +168,47 @@ func TestPush_OnlyNegativeRefSpecPushesNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, refNames(t, d, "refs/"))
 }
+
+func pushTarget(t *testing.T) (src string, dst string, rem *Remote) {
+	t.Helper()
+	src = newNegativeUpstream(t)
+	dst = t.TempDir()
+	gitCLI(t, dst, "init", "-q", "--bare")
+	r, err := PlainOpen(src)
+	require.NoError(t, err)
+	rem, err = r.CreateRemote(&config.RemoteConfig{Name: "dst", URLs: []string{dst}})
+	require.NoError(t, err)
+	return src, dst, rem
+}
+
+// A remote ref excluded by a negative spec must survive --prune (git keeps it).
+func TestPush_PruneKeepsRemoteRefExcludedByNegative(t *testing.T) {
+	_, dst, rem := pushTarget(t)
+	require.NoError(t, rem.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{"refs/heads/*:refs/heads/*"}}))
+	err := rem.Push(&PushOptions{RemoteName: "dst", Prune: true, RefSpecs: []config.RefSpec{
+		"refs/heads/*:refs/heads/*", "^refs/heads/feat"}})
+	if err != nil {
+		require.ErrorIs(t, err, NoErrAlreadyUpToDate)
+	}
+	d, err := PlainOpen(dst)
+	require.NoError(t, err)
+	require.Contains(t, refNames(t, d, "refs/heads"), "refs/heads/feat")
+}
+
+// git matches push negatives against the destination name.
+func TestPush_NegativeMatchesDestinationName(t *testing.T) {
+	_, dst, rem := pushTarget(t)
+	require.NoError(t, rem.Push(&PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{
+		"refs/heads/feat:refs/heads/f3", "+refs/heads/main:refs/heads/f2", "^refs/heads/f3", "^refs/heads/main"}}))
+	d, err := PlainOpen(dst)
+	require.NoError(t, err)
+	require.Equal(t, []string{"refs/heads/f2"}, refNames(t, d, "refs/heads"))
+}
+
+// Push must not rewrite the caller's options: a reused value keeps its negatives.
+func TestPush_DoesNotMutateCallerRefSpecs(t *testing.T) {
+	_, _, rem := pushTarget(t)
+	opts := &PushOptions{RemoteName: "dst", RefSpecs: []config.RefSpec{"^refs/heads/feat"}}
+	require.ErrorIs(t, rem.Push(opts), NoErrAlreadyUpToDate)
+	require.Equal(t, []config.RefSpec{"^refs/heads/feat"}, opts.RefSpecs)
+}

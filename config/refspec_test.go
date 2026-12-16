@@ -218,3 +218,7 @@ func (s *RefSpecSuite) TestRefSpecNegative(c *C) {
 	c.Assert(RefSpec("^refs/*/*").Validate(), Equals, ErrRefSpecMalformedWildcard)
 	c.Assert(RefSpec("refs/heads/*").Validate(), Equals, ErrRefSpecMalformedSeparator)
 }
+
+func (s *RefSpecSuite) TestRefSpecNegativeRejectsObjectID(c *C) {
+	c.Assert(RefSpec("^1111111111111111111111111111111111111111").Validate(), NotNil)
+}

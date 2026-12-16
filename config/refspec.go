@@ -38,6 +38,9 @@ func (s RefSpec) Validate() error {
 		if pat == "" || strings.Contains(pat, refSpecSeparator) {
 			return ErrRefSpecMalformedSeparator
 		}
+		if plumbing.IsHash(pat) { // git rejects a negative refspec that names an object id
+			return ErrRefSpecMalformedSeparator
+		}
 		if strings.Count(pat, refSpecWildcard) > 1 {
 			return ErrRefSpecMalformedWildcard
 		}

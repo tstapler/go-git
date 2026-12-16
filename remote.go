@@ -110,6 +110,9 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 		return fmt.Errorf("remote names don't match: %s != %s", o.RemoteName, r.c.Name)
 	}
 
+	// Restore the caller's specs on return so a reused PushOptions keeps its negatives.
+	callerSpecs := o.RefSpecs
+	defer func() { o.RefSpecs = callerSpecs }()
 	var negatives []config.RefSpec
 	o.RefSpecs, negatives = splitNegativeRefSpecs(o.RefSpecs)
 
@@ -168,12 +171,14 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	localRefs = excludeNegativeLocalRefs(localRefs, negatives)
 
 	req, err := r.newReferenceUpdateRequest(o, localRefs, remoteRefs, ar)
 	if err != nil {
 		return err
 	}
+	// git matches push negatives against the destination (remote) ref name, and a
+	// kept-out remote ref must also survive --prune, so filter the computed commands.
+	req.Commands = excludeNegativeCommands(req.Commands, negatives)
 
 	if len(req.Commands) == 0 {
 		return NoErrAlreadyUpToDate
@@ -418,6 +423,8 @@ func (r *Remote) fetch(ctx context.Context, o *FetchOptions) (sto storer.Referen
 	if len(o.RefSpecs) == 0 {
 		o.RefSpecs = r.c.Fetch
 	}
+	callerSpecs := o.RefSpecs
+	defer func() { o.RefSpecs = callerSpecs }()
 	var negatives []config.RefSpec
 	o.RefSpecs, negatives = splitNegativeRefSpecs(o.RefSpecs)
 
@@ -1585,15 +1592,15 @@ func excludeNegativeRefs(refs memory.ReferenceStorage, negatives []config.RefSpe
 	return kept
 }
 
-// excludeNegativeLocalRefs is the push-side counterpart of excludeNegativeRefs.
-func excludeNegativeLocalRefs(refs []*plumbing.Reference, negatives []config.RefSpec) []*plumbing.Reference {
+// excludeNegativeCommands drops push commands whose destination ref matches a negative refspec.
+func excludeNegativeCommands(cmds []*packp.Command, negatives []config.RefSpec) []*packp.Command {
 	if len(negatives) == 0 {
-		return refs
+		return cmds
 	}
-	kept := make([]*plumbing.Reference, 0, len(refs))
-	for _, ref := range refs {
-		if !config.MatchAny(negatives, ref.Name()) {
-			kept = append(kept, ref)
+	kept := make([]*packp.Command, 0, len(cmds))
+	for _, c := range cmds {
+		if !config.MatchAny(negatives, c.Name) {
+			kept = append(kept, c)
 		}
 	}
 	return kept
