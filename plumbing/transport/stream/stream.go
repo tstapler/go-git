@@ -108,14 +108,30 @@ func (c *command) Close() error {
 // service is transport.UploadPackServiceName or
 // transport.ReceivePackServiceName and ep names the repository; srv resolves
 // them to a session (see server.NewServer). Cancelling ctx closes rwc, which
-// unblocks a pending read or write.
+// unblocks a pending read or write; Serve then returns ctx.Err() instead of
+// the I/O error the closed stream produced, unless the request had already
+// completed. rwc is closed exactly once, by whichever of cancellation or
+// return comes first.
 //
 // If the session cannot be opened, for example because the repository does not
 // exist, Serve sends an "ERR" line to the client and returns the error.
 func Serve(ctx context.Context, rwc io.ReadWriteCloser, service string, ep *transport.Endpoint, srv transport.Transport) (err error) {
-	defer ioutil.CheckClose(rwc, &err)
-	stop := context.AfterFunc(ctx, func() { _ = rwc.Close() })
-	defer stop()
+	var once sync.Once
+	var closeErr error
+	closeRWC := func() error {
+		once.Do(func() { closeErr = rwc.Close() })
+		return closeErr
+	}
+	stop := context.AfterFunc(ctx, func() { _ = closeRWC() })
+	defer func() {
+		stop()
+		if cerr := closeRWC(); err == nil && ctx.Err() == nil {
+			err = cerr
+		}
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
 
 	head := &headReader{r: rwc}
 	cmd := common.ServerCommand{Stdin: head, Stdout: ioutil.WriteNopCloser(rwc)}
@@ -126,13 +142,13 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, service string, ep *tran
 		if err != nil {
 			return refuse(rwc, err)
 		}
-		return head.ignoreHangUp(common.ServeUploadPack(cmd, s))
+		return head.ignoreHangUp(ctx, common.ServeUploadPack(cmd, s))
 	case transport.ReceivePackServiceName:
 		s, err := srv.NewReceivePackSession(ep, nil)
 		if err != nil {
 			return refuse(rwc, err)
 		}
-		return head.ignoreHangUp(common.ServeReceivePack(cmd, s))
+		return head.ignoreHangUp(ctx, common.ServeReceivePack(cmd, s))
 	default:
 		return refuse(rwc, fmt.Errorf("unsupported service %q", service))
 	}
@@ -145,20 +161,39 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, service string, ep *tran
 type headReader struct {
 	r    io.Reader
 	head []byte
+	eof  bool // the client's input ended
+	n    int  // bytes the client sent so far
 }
 
 func (h *headReader) Read(p []byte) (int, error) {
 	n, err := h.r.Read(p)
+	if err == io.EOF {
+		h.eof = true
+	}
 	if room := len(pktline.FlushPkt) - len(h.head); room > 0 {
 		h.head = append(h.head, p[:min(n, room)]...)
 	}
 	return n, err
 }
 
-// ignoreHangUp maps err to nil when the client sent nothing or only a flush
-// packet, as it does when it finds nothing to fetch or push.
-func (h *headReader) ignoreHangUp(err error) error {
-	if err != nil && (len(h.head) == 0 || bytes.Equal(h.head, pktline.FlushPkt)) {
+// ignoreHangUp maps err to nil when the client hung up: it sent nothing, or only
+// a flush packet as git does when it finds nothing to fetch or push. With
+// nothing sent, err must say the input ended (the packp decoders report that
+// as a formatted message, so the reader's own EOF counts too). A bare flush is
+// rejected by the decoders with various non-EOF errors, so any error is
+// accepted when the flush came first. Errors after any other first input, and
+// any error after ctx was cancelled (which closed the stream under the
+// reader), are returned.
+func (h *headReader) ignoreHangUp(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	switch {
+	case len(h.head) == 0:
+		if h.eof || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil
+		}
+	case bytes.Equal(h.head, pktline.FlushPkt):
 		return nil
 	}
 	return err

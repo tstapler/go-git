@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -50,6 +51,13 @@ func ServeUploadPack(cmd ServerCommand, s transport.UploadPackSession) (err erro
 	return resp.Encode(cmd.Stdout)
 }
 
+// maxHaves bounds the "have" lines accepted from one client, so a peer cannot
+// grow the server's memory without limit. Git clients send far fewer.
+const maxHaves = 100_000
+
+// ErrTooManyHaves is returned when a client sends more than maxHaves have lines.
+var ErrTooManyHaves = errors.New("too many have lines")
+
 // decodeHaves reads the "have" lines that follow the wants, up to the final
 // "done". Flush packets between batches of haves are skipped.
 func decodeHaves(r io.Reader, h *packp.UploadHaves) error {
@@ -64,6 +72,9 @@ func decodeHaves(r io.Reader, h *packp.UploadHaves) error {
 			hex := string(bytes.TrimSpace(line[len("have "):]))
 			if !plumbing.IsHash(hex) {
 				return fmt.Errorf("malformed have line %q", line)
+			}
+			if len(h.Haves) >= maxHaves {
+				return fmt.Errorf("%w: limit is %d", ErrTooManyHaves, maxHaves)
 			}
 			h.Haves = append(h.Haves, plumbing.NewHash(hex))
 		default:
@@ -89,7 +100,7 @@ func ServeReceivePack(cmd ServerCommand, s transport.ReceivePackSession) error {
 
 	req := packp.NewReferenceUpdateRequest()
 	if err := req.Decode(cmd.Stdin); err != nil {
-		return fmt.Errorf("error decoding: %s", err)
+		return fmt.Errorf("error decoding: %w", err)
 	}
 
 	rs, err := s.ReceivePack(context.TODO(), req)
@@ -100,7 +111,7 @@ func ServeReceivePack(cmd ServerCommand, s transport.ReceivePackSession) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("error in receive pack: %s", err)
+		return fmt.Errorf("error in receive pack: %w", err)
 	}
 
 	return nil

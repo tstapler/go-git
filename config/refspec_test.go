@@ -190,6 +190,20 @@ func (s *RefSpecSuite) TestRefSpecReverse(c *C) {
 	)
 }
 
+func (s *RefSpecSuite) TestRefSpecReverse_ForceFlagStaysAtTheFront(c *C) {
+	// git applies "+" to the whole refspec, never to the destination.
+	spec := RefSpec("+refs/heads/*:refs/remotes/origin/*")
+	rev := spec.Reverse()
+	c.Assert(rev, Equals, RefSpec("+refs/remotes/origin/*:refs/heads/*"))
+	c.Assert(rev.Validate(), IsNil)
+	c.Assert(rev.IsForceUpdate(), Equals, true)
+	c.Assert(rev.Dst(plumbing.ReferenceName("refs/remotes/origin/foo")).String(), Equals, "refs/heads/foo")
+}
+
+func (s *RefSpecSuite) TestRefSpecReverse_NegativeIsUnchanged(c *C) {
+	c.Assert(RefSpec("^refs/heads/secret").Reverse(), Equals, RefSpec("^refs/heads/secret"))
+}
+
 func (s *RefSpecSuite) TestMatchAny(c *C) {
 	specs := []RefSpec{
 		"refs/heads/bar:refs/remotes/origin/foo",

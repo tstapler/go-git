@@ -31,6 +31,12 @@ This is a public fork of [go-git/go-git](https://github.com/go-git/go-git) used 
     the server side usable the shared pieces changed too: the internal upload-pack server now reads the client's
     haves and `done`, `server` ignores haves it does not have, and receive-pack of a delete-only request no longer
     requires a packfile. `v5.19.3-ssq.12`.
+  - stream transport hardening (`v5.19.3-ssq.13`): `Serve` treats as a client hang-up only a client that sent
+    nothing (and then the input ended) or only a flush, never another error and never after `ctx` was cancelled;
+    on cancel it closes `rwc` exactly once and returns `ctx.Err()` (it used to close twice and could return
+    nil); the upload-pack server rejects more than 100,000 `have` lines (`ErrTooManyHaves`); the receive-pack
+    server wraps decode errors with `%w`. `config.RefSpec.Reverse` keeps a leading `+` at the front of the
+    reversed spec (it used to land in the destination) and returns a negative refspec unchanged.
 - **Oracle-tested against `git diff -M`** (git 2.31 or newer; the tests skip on older gits, whose rename detection differs, such as the 2.11 CI leg) (`plumbing/object/rename_git_parity_test.go`, `rename_cache_test.go`):
   50 and 1100 identical files above the limit; regular/executable/symlink combinations, exact and inexact;
   a duplicate group mixing regular files and symlinks; one 12-file content rename.

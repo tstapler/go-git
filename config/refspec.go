@@ -156,11 +156,24 @@ func (s RefSpec) Dst(n plumbing.ReferenceName) plumbing.ReferenceName {
 	return plumbing.ReferenceName(dst[0:wd] + match + dst[wd+1:])
 }
 
+// Reverse swaps source and destination. As in git, a leading "+" belongs to the
+// whole refspec, so it stays at the front rather than ending up in the new
+// destination. A negative refspec has no destination and is returned as is.
 func (s RefSpec) Reverse() RefSpec {
 	spec := string(s)
 	separator := strings.Index(spec, refSpecSeparator)
+	if separator < 0 {
+		return s
+	}
 
-	return RefSpec(spec[separator+1:] + refSpecSeparator + spec[:separator])
+	force := ""
+	src := spec[:separator]
+	if s.IsForceUpdate() {
+		force = refSpecForce
+		src = src[len(refSpecForce):]
+	}
+
+	return RefSpec(force + spec[separator+1:] + refSpecSeparator + src)
 }
 
 func (s RefSpec) String() string {
