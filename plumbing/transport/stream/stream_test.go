@@ -336,7 +336,7 @@ func TestPush_CreateUpdateDelete_MatchesGitCLI(t *testing.T) {
 
 	// the oracle can read what we pushed
 	chk := t.TempDir()
-	run(t, chk, "clone", "-q", bare, ".")
+	run(t, chk, "clone", "-q", "-b", "main", bare, ".")
 	run(t, chk, "log", "--oneline")
 }
 
